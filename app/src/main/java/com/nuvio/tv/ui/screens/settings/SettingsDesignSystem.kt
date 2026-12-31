@@ -1057,7 +1057,8 @@ internal fun <T> SettingsMultiChoiceDialog(
     subtitle: String? = null,
     width: Dp = 520.dp,
     maxHeight: Dp = 420.dp,
-    maxSelections: Int? = null
+    maxSelections: Int? = null,
+    preserveSelectionOrder: Boolean = false
 ) {
     val focusRequester = remember { FocusRequester() }
     val selected = remember(selectedValues) { mutableStateListOf<T>().also { it.addAll(selectedValues) } }
@@ -1162,7 +1163,10 @@ internal fun <T> SettingsMultiChoiceDialog(
                 )
                 SettingsDialogActionButton(
                     text = stringResource(R.string.action_save),
-                    onClick = { onValuesSelected(options.map { it.value }.filter { selected.contains(it) }) },
+                    onClick = {
+                        onValuesSelected(if (preserveSelectionOrder) selected.toList()
+                            else options.map { it.value }.filter { it in selected })
+                    },
                     primary = true
                 )
             }
@@ -1188,11 +1192,13 @@ internal fun SettingsDialogActionButton(
     text: String,
     onClick: () -> Unit,
     primary: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
+        modifier = modifier,
         colors = ButtonDefaults.colors(
             containerColor = if (primary) NuvioTheme.colors.FocusBackground else NuvioTheme.colors.BackgroundCard,
             contentColor = NuvioTheme.colors.TextPrimary
@@ -1286,7 +1292,7 @@ internal fun SettingsChoiceChip(
 }
 
 @Composable
-private fun SettingsTogglePill(
+internal fun SettingsTogglePill(
     checked: Boolean,
     enabled: Boolean
 ) {

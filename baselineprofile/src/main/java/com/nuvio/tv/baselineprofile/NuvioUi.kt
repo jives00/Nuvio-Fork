@@ -1,10 +1,12 @@
 package com.nuvio.tv.baselineprofile
 
+import android.os.Build
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
 
@@ -24,8 +26,8 @@ internal object Labels {
     const val PROFILE_FIRST = "Profile 1"
     const val PROFILE_SCREEN = "watching?"
     const val PLAY = "Play"
+    const val RESUME = "Resume"
     const val PLAY_TRAILER = "Play trailer"
-    const val EPISODES = "Episodes"
     const val LIBRARY = "Library"
     const val SETTINGS = "Settings"
 
@@ -53,6 +55,9 @@ internal object Labels {
         "Sources",
         "Subtitles"
     )
+
+    const val STREAM_PICKER_REFRESH = "Refresh"
+    const val STREAM_PICKER_ALL = "All"
 
     /** Title of the stream picker, which the player opens when a source has to be picked. */
     const val SOURCES_TITLE = "Sources"
@@ -236,7 +241,7 @@ private fun UiDevice.nodesFor(label: String): List<androidx.test.uiautomator.UiO
 /** True when a node carrying [label] currently owns the focus. */
 internal fun UiDevice.isFocusedLabel(label: String, pattern: Pattern): Boolean {
     return try {
-        val focused = findObject(By.focused(true)) ?: return false
+        val focused = focusedNode() ?: return false
         if (focused.text?.equals(label, ignoreCase = true) == true) return true
         if (focused.contentDescription?.equals(label, ignoreCase = true) == true) return true
         // Require the focused node to be the clickable control itself so a large parent
@@ -255,7 +260,7 @@ internal fun UiDevice.isFocusedLabel(label: String, pattern: Pattern): Boolean {
  */
 internal fun UiDevice.isFocusOn(label: String): Boolean {
     return try {
-        val focused = findObject(By.focused(true)) ?: return false
+        val focused = focusedNode() ?: return false
         if (focused.text?.equals(label, ignoreCase = true) == true) return true
         if (focused.contentDescription?.equals(label, ignoreCase = true) == true) return true
 
@@ -329,18 +334,26 @@ internal fun UiDevice.dpad(direction: String, steps: Int, delayMs: Long = 140L) 
 }
 
 /**
- * Runs [block] with the device locale pinned to `en-US`.
+ * Runs [block] with the device locale and the app locale of [packageName] pinned to `en-US`.
  *
  * The labels of the journeys are the English ones, so a device in another language degrades
  * every label lookup. The generator and the benchmark share this helper, otherwise only the
- * collection would run on an English device.
+ * collection would run on an English device. Devices that deny `setprop persist.sys.locale`
+ * to the shell still get the English labels through the per-app locale.
  */
-internal fun UiDevice.withEnglishLocale(block: () -> Unit) {
+internal fun UiDevice.withEnglishLocale(packageName: String, block: () -> Unit) {
     val originalLocale = runCatching {
         executeShellCommand("getprop persist.sys.locale").trim()
     }.getOrDefault("")
+    val originalAppLocales = runCatching {
+        executeShellCommand("cmd locale get-app-locales $packageName")
+            .substringAfter('[', "")
+            .substringBefore(']')
+            .trim()
+    }.getOrDefault("")
     runCatching { executeShellCommand("setprop persist.sys.locale en-US") }
     runCatching { executeShellCommand("settings put system system_locales en-US") }
+    runCatching { executeShellCommand("cmd locale set-app-locales $packageName --locales en-US") }
     try {
         block()
     } finally {
@@ -348,6 +361,8 @@ internal fun UiDevice.withEnglishLocale(block: () -> Unit) {
             runCatching { executeShellCommand("setprop persist.sys.locale $originalLocale") }
             runCatching { executeShellCommand("settings put system system_locales $originalLocale") }
         }
+        val restoreAppLocales = if (originalAppLocales.isBlank()) "" else " --locales $originalAppLocales"
+        runCatching { executeShellCommand("cmd locale set-app-locales $packageName$restoreAppLocales") }
     }
 }
 
@@ -360,13 +375,17 @@ internal fun UiDevice.withEnglishLocale(block: () -> Unit) {
  * not abort the whole run.
  */
 internal fun UiDevice.seedAddonCatalog(packageName: String) {
-    val manifest = instrumentationArg("addonManifestUrl") ?: return
-    runCatching {
+    val manifest = instrumentationArg("addonManifestUrl")
+        ?.trim('\'', '"', ' ')
+        ?.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "stremio://")
+        ?: return
+    val result = runCatching {
         executeShellCommand(
             "am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE " +
-                "-d '$manifest' -p $packageName"
+                "-d $manifest -p $packageName"
         )
     }
+    Log.i(LOG_TAG, "Addon seeding: ${result.getOrNull()?.lineSequence()?.firstOrNull { it.startsWith("Error") } ?: "started"}")
     // The deep link opens the addons screen and installs the manifest without further
     // confirmation; give the install + toast time to settle before the flow moves on.
     Thread.sleep(5_000)
@@ -391,18 +410,34 @@ internal fun UiDevice.prepareHome(packageName: String) {
             focusAndSelect(Labels.ONBOARDING_SKIP)
         }
         // First run: experience step (advanced or essential).
-        val experience = awaitAnyText(
+        val experience = awaitAnyExactText(
             Labels.ONBOARDING_ADVANCED,
             Labels.ONBOARDING_ESSENTIAL,
-            timeoutMs = 8_000
+            timeoutMs = CONTENT_TIMEOUT_MS
         )
+        Log.i(LOG_TAG, "Onboarding: experience step shown=$experience")
         if (experience) {
-            // Essential keeps the setup short and lands directly on the home screen.
-            focusAndSelect(Labels.ONBOARDING_ESSENTIAL, requireGone = false)
-            Thread.sleep(1_500)
+            // Advanced keeps every layout and appearance setting reachable for the variant pass.
+            Thread.sleep(2_000)
+            for (attempt in 0 until 3) {
+                if (!hasObject(By.text(Labels.ONBOARDING_ESSENTIAL))) break
+                if (!isFocusOnRightHalf()) {
+                    pressDPadRight()
+                    waitForIdle()
+                    Thread.sleep(800)
+                }
+                Log.i(LOG_TAG, "Onboarding: attempt=$attempt focus on Advanced=${isFocusOnRightHalf()}")
+                if (!isFocusOnRightHalf()) continue
+                pressDPadCenter()
+                waitForIdle()
+                Thread.sleep(1_500)
+                if (wait(Until.gone(By.text(Labels.ONBOARDING_ESSENTIAL)), 6_000) == true) break
+            }
             // First run: layout selection step.
-            if (awaitText(Labels.ONBOARDING_CONTINUE, timeoutMs = 4_000)) {
-                focusAndSelect(Labels.ONBOARDING_CONTINUE)
+            if (awaitExactText(Labels.ONBOARDING_CONTINUE, timeoutMs = 2_000)) {
+                pressDPadCenter()
+                waitForIdle()
+                Thread.sleep(1_500)
             }
         }
         waitForIdle()
@@ -425,6 +460,20 @@ internal fun UiDevice.prepareHome(packageName: String) {
     awaitAnyText(Labels.LIBRARY, Labels.SETTINGS, timeoutMs = CONTENT_TIMEOUT_MS)
     waitForIdle()
     Thread.sleep(2_000)
+}
+
+private fun UiDevice.isFocusOnRightHalf(): Boolean = try {
+    val bounds = focusedNode()?.visibleBounds
+    bounds != null && bounds.left > displayWidth / 2
+} catch (e: StaleObjectException) {
+    false
+}
+
+internal fun UiDevice.focusedNode(): UiObject2? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        runCatching { InstrumentationRegistry.getInstrumentation().uiAutomation.clearCache() }
+    }
+    return findObject(By.focused(true))
 }
 
 /** Presses back and waits for the app to settle. */

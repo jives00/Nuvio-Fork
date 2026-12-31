@@ -287,9 +287,12 @@ class TraktAuthService @Inject constructor(
 
             val tokenBody = response.body()
             if (!response.isSuccessful || tokenBody == null) {
-                trace("refreshTokenIfNeeded: failed code=${response.code()}")
-                if (response.code() == 400 || response.code() == 401 || response.code() == 403) {
-                    invalidateCredentials(response.code())
+                val code = response.code()
+                if (code == 400 || code == 401 || code == 403) {
+                    Log.w("TraktAuthService", "Token refresh rejected with HTTP $code; clearing credentials")
+                    invalidateCredentials(code)
+                } else {
+                    Log.w("TraktAuthService", "Token refresh failed with HTTP $code; keeping credentials")
                 }
                 return@withLock false
             }
@@ -335,6 +338,11 @@ class TraktAuthService @Inject constructor(
     }
 
     suspend fun <T> executeAuthorizedRequest(
+        call: suspend (authorizationHeader: String) -> Response<T>
+    ): Response<T>? = executeAuthorizedRequest(retryRateLimit = true, call = call)
+
+    internal suspend fun <T> executeAuthorizedRequest(
+        retryRateLimit: Boolean,
         call: suspend (authorizationHeader: String) -> Response<T>
     ): Response<T>? {
         if (isCircuitOpen()) {
@@ -398,7 +406,7 @@ class TraktAuthService @Inject constructor(
                 return response
             }
 
-            if (code == 429 && !retriedRateLimit) {
+            if (retryRateLimit && code == 429 && !retriedRateLimit) {
                 val waitSeconds = delayForRetryAfter(response = response, fallbackSeconds = 2L, maxSeconds = 60L)
                 trace("authorized request: 429 for ${responseTarget(response)}, retrying in ${waitSeconds}s")
                 retriedRateLimit = true
