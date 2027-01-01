@@ -39,6 +39,7 @@ import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.DolbyVisionCodecFallback
+import com.nuvio.tv.core.player.DolbyVisionMetadataFormatter
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -78,6 +79,8 @@ internal fun LazyListScope.diagnosticsCardItems(
     // evidence: a detected profile, a successful conversion, a codec rewrite, or DV output.
     // Not dv7DoviCalls: the startup self-test makes it >= 1 on every playback.
     val dvContentPlayed = diagnostics.dvSourceProfile != null ||
+        diagnostics.dvEnhancementLayer != null ||
+        diagnostics.dvCmVersion != null ||
         diagnostics.dv7DoviSuccess > 0 ||
         diagnostics.dv7DoviSignalRewrites > 0 ||
         (diagnostics.videoHdrType?.contains("Dolby Vision", ignoreCase = true) == true)
@@ -153,7 +156,11 @@ internal fun LazyListScope.diagnosticsCardItems(
             }
             DiagnosticRow(stringResource(R.string.diag_label_auto_decision), dv(diagnostics.dv7AutoDecision))
             if (dvEngaged) {
-                diagnostics.dvSourceProfile?.let { DiagnosticRow(stringResource(R.string.diag_label_source_profile), it) }
+                DolbyVisionMetadataFormatter.formatDiagnosticsSourceProfile(
+                    sourceProfile = diagnostics.dvSourceProfile,
+                    enhancementLayer = diagnostics.dvEnhancementLayer,
+                    cmVersion = diagnostics.dvCmVersion
+                )?.let { DiagnosticRow(stringResource(R.string.diag_label_source_profile), it) }
                 if (diagnostics.dv7DoviCalls > 0) {
                     DiagnosticRow(
                         stringResource(R.string.diag_label_conversions),
@@ -226,7 +233,7 @@ internal fun LazyListScope.diagnosticsCardItems(
 }
 
 @Composable
-private fun DiagnosticsSectionCard(
+internal fun DiagnosticsSectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -286,7 +293,7 @@ private fun SectionHeader(label: String, subtitle: String? = null) {
 }
 
 @Composable
-private fun DiagnosticRow(
+internal fun DiagnosticRow(
     label: String,
     value: String,
     valueColor: Color = NuvioTheme.colors.TextPrimary

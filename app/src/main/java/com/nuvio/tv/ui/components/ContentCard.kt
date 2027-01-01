@@ -64,8 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.nuvio.tv.R
 import androidx.tv.material3.Border
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -103,10 +101,12 @@ fun ContentCard(
     focusedPosterBackdropExpandDelaySeconds: Int = 3,
     focusedPosterBackdropTrailerEnabled: Boolean = false,
     focusedPosterBackdropTrailerMuted: Boolean = true,
+    descriptionAutoScrollEnabled: Boolean = false,
     trailerPreviewUrl: String? = null,
     trailerPreviewAudioUrl: String? = null,
     onRequestTrailerPreview: (MetaPreview) -> Unit = {},
     isWatched: Boolean = false,
+    isInLibrary: Boolean? = null,
     onFocus: (MetaPreview) -> Unit = {},
     onBackdropExpandedChanged: ((Boolean) -> Unit)? = null,
     expandedDownFocusRequester: FocusRequester? = null,
@@ -140,8 +140,10 @@ fun ContentCard(
     var trailerFirstFrameRendered by remember(trailerPreviewUrl) { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(isBackdropExpanded) {
-        onBackdropExpandedChanged?.invoke(isBackdropExpanded)
+    if (onBackdropExpandedChanged != null) {
+        LaunchedEffect(isBackdropExpanded) {
+            onBackdropExpandedChanged(isBackdropExpanded)
+        }
     }
     // The card always tracks live focus so the title marquee can scroll while the card is focused,
     // even when the backdrop-expand / trailer features (which otherwise drive isFocused) are off.
@@ -243,7 +245,15 @@ fun ContentCard(
         } else {
             baseCardWidth
         }
-        val requestWidthPx = remember(maxRequestCardWidth, density) {
+        val imageRequestCardWidth = if (effectiveExpandEnabled && isBackdropExpanded) {
+            maxRequestCardWidth
+        } else {
+            baseCardWidth
+        }
+        val requestWidthPx = remember(imageRequestCardWidth, density) {
+            with(density) { imageRequestCardWidth.roundToPx() }.coerceAtLeast(1)
+        }
+        val logoRequestWidthPx = remember(maxRequestCardWidth, density) {
             with(density) { maxRequestCardWidth.roundToPx() }.coerceAtLeast(1)
         }
         val requestHeightPx = remember(baseCardHeight, density) {
@@ -284,18 +294,22 @@ fun ContentCard(
             }
             builder.build()
         }
-        val logoRequestHeightPx = remember(density) {
-            with(density) { NuvioTheme.spacing.xxxl.roundToPx() }
-        }
-        val logoModel = remember(item.logo, requestWidthPx, logoRequestHeightPx) {
-            item.logo?.let { logoUrl ->
-                ImageRequest.Builder(context)
-                    .data(logoUrl)
-                    .crossfade(false)
-                    .memoryCacheKey("${logoUrl}_${requestWidthPx}x${logoRequestHeightPx}")
-                    .size(width = requestWidthPx, height = logoRequestHeightPx)
-                    .build()
+        val logoModel = if (globalLandscape || isBackdropExpanded) {
+            val logoRequestHeightPx = remember(density) {
+                with(density) { NuvioTheme.spacing.xxxl.roundToPx() }
             }
+            remember(item.logo, logoRequestWidthPx, logoRequestHeightPx) {
+                item.logo?.let { logoUrl ->
+                    ImageRequest.Builder(context)
+                        .data(logoUrl)
+                        .crossfade(false)
+                        .memoryCacheKey("${logoUrl}_${logoRequestWidthPx}x${logoRequestHeightPx}")
+                        .size(width = logoRequestWidthPx, height = logoRequestHeightPx)
+                        .build()
+                }
+            }
+        } else {
+            null
         }
         var logoLoadFailed by remember(item.logo) { mutableStateOf(false) }
         val showExpandedLogo = !item.logo.isNullOrBlank() && !logoLoadFailed
@@ -303,7 +317,7 @@ fun ContentCard(
         val bgCardColor = NuvioTheme.colors.BackgroundCard
         val backgroundPainter = remember(bgCardColor) { androidx.compose.ui.graphics.painter.ColorPainter(bgCardColor) }
 
-        Card(
+        LightweightCard(
             onClick = {
                 if (longPressTriggered) {
                     longPressTriggered = false
@@ -377,18 +391,13 @@ fun ContentCard(
                 .then(
                     if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
                 ),
-            shape = CardDefaults.shape(shape = cardShape),
-            colors = CardDefaults.colors(
-                containerColor = Color.Transparent,
-                focusedContainerColor = Color.Transparent
+            shape = cardShape,
+            containerColor = Color.Transparent,
+            focusedBorder = Border(
+                border = NuvioTheme.focusRing.border(posterCardStyle.focusedBorderWidth),
+                shape = cardShape
             ),
-            border = CardDefaults.border(
-                focusedBorder = Border(
-                    border = NuvioTheme.focusRing.border(posterCardStyle.focusedBorderWidth),
-                    shape = cardShape
-                )
-            ),
-            scale = CardDefaults.scale(focusedScale = posterCardStyle.focusedScale)
+            focusedScale = posterCardStyle.focusedScale
         ) {
             Box(
                 modifier = Modifier
@@ -541,6 +550,7 @@ fun ContentCard(
                                 focused = isFocused,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -621,6 +631,13 @@ fun ContentCard(
                             .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
                             .zIndex(2f)
                     )
+                } else if (isInLibrary ?: LocalLibraryMembershipLookup.current.value.contains(item.id, item.apiType)) {
+                    LibraryMarker(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
+                            .zIndex(2f)
+                    )
                 }
             }
         }
@@ -643,6 +660,14 @@ fun ContentCard(
                 // Landscape cards don't change width on expand, so crossfade between
                 // the normal label and the expanded description instead of relying on
                 // the width animation to reveal content.
+                if (!effectiveExpandEnabled) {
+                    ContentCardCollapsedLabels(
+                        name = item.name,
+                        releaseInfo = item.releaseInfo,
+                        focused = isFocused,
+                        reserveExpandSpace = false
+                    )
+                } else {
                 androidx.compose.animation.Crossfade(
                     targetState = isBackdropExpanded,
                     animationSpec = tween(durationMillis = if (globalLandscape) 250 else 0),
@@ -698,45 +723,61 @@ fun ContentCard(
                     }
                     item.description?.takeIf { it.isNotBlank() }?.let { description ->
                         Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
-                        Text(
+                        AutoScrollingText(
                             text = description,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 textDirection = description.contentTextDirection()
                             ),
                             color = NuvioTheme.colors.TextPrimary,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            autoScrollEnabled = descriptionAutoScrollEnabled
                         )
                     }
                     } // Column (expanded)
                 } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                    FocusMarqueeText(
-                        text = item.name,
+                    ContentCardCollapsedLabels(
+                        name = item.name,
+                        releaseInfo = item.releaseInfo,
                         focused = isFocused,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NuvioTheme.colors.TextPrimary,
+                        reserveExpandSpace = true
                     )
-                    item.releaseInfo?.let { info ->
-                        Spacer(modifier = Modifier.height(2.dp))
-                        FocusMarqueeText(
-                            text = info,
-                            focused = isFocused,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NuvioTheme.extendedColors.textSecondary,
-                        )
-                    }
-                    if (effectiveExpandEnabled) {
-                        Spacer(modifier = Modifier.height(15.dp))
-                    }
-                    } // Column (collapsed)
                 }
                 } // Crossfade
+                }
             }
             } // Box clipToBounds
         }
         if (!showLabels && effectiveExpandEnabled) {
             Spacer(modifier = Modifier.height(9.dp))
+        }
+    }
+}
+
+@Composable
+private fun ContentCardCollapsedLabels(
+    name: String,
+    releaseInfo: String?,
+    focused: Boolean,
+    reserveExpandSpace: Boolean
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        FocusMarqueeText(
+            text = name,
+            focused = focused,
+            style = MaterialTheme.typography.titleMedium,
+            color = NuvioTheme.colors.TextPrimary,
+        )
+        releaseInfo?.let { info ->
+            Spacer(modifier = Modifier.height(2.dp))
+            FocusMarqueeText(
+                text = info,
+                focused = focused,
+                style = MaterialTheme.typography.labelMedium,
+                color = NuvioTheme.extendedColors.textSecondary,
+            )
+        }
+        if (reserveExpandSpace) {
+            Spacer(modifier = Modifier.height(15.dp))
         }
     }
 }
