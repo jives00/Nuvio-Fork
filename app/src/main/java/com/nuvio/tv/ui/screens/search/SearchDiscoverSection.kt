@@ -36,14 +36,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import com.nuvio.tv.ui.util.RtlKeyUtils
 import com.nuvio.tv.ui.util.contentTextDirection
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -85,6 +87,7 @@ import com.nuvio.tv.ui.util.dpadVerticalFastScroll
 import com.nuvio.tv.ui.util.formatAddonTypeLabel
 import com.nuvio.tv.ui.util.localizedContentType
 import com.nuvio.tv.ui.util.localizedGenreLabel
+import com.nuvio.tv.ui.util.restoreGridFocus
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -96,7 +99,7 @@ internal fun DiscoverSection(
     focusResults: Boolean,
     showBuiltInHeader: Boolean = true,
     firstItemFocusRequester: FocusRequester,
-    focusedItemIndex: Int,
+    focusedItemIndexProvider: () -> Int,
     shouldRestoreFocusedItem: Boolean,
     blockFilterFocus: Boolean = false,
     onRestoreFocusedItemHandled: () -> Unit,
@@ -243,7 +246,7 @@ internal fun DiscoverSection(
                     watchedSeriesIds = watchedSeriesIds,
                     focusResults = focusResults,
                     firstItemFocusRequester = firstItemFocusRequester,
-                    focusedItemIndex = focusedItemIndex,
+                    focusedItemIndexProvider = focusedItemIndexProvider,
                     shouldRestoreFocusedItem = shouldRestoreFocusedItem,
                     onRestoreFocusedItemHandled = onRestoreFocusedItemHandled,
                     onItemFocused = onDiscoverItemFocused,
@@ -487,7 +490,7 @@ internal fun DiscoverGrid(
     watchedSeriesIds: Set<String> = emptySet(),
     focusResults: Boolean,
     firstItemFocusRequester: FocusRequester,
-    focusedItemIndex: Int,
+    focusedItemIndexProvider: () -> Int,
     shouldRestoreFocusedItem: Boolean,
     onRestoreFocusedItemHandled: () -> Unit,
     onItemFocused: (Int) -> Unit,
@@ -515,8 +518,10 @@ internal fun DiscoverGrid(
     var localShouldRestoreFocusedItem by remember { mutableStateOf(false) }
     val effectiveFocusedItemIndex = if (localShouldRestoreFocusedItem) {
         localRestoreFocusedItemIndex
+    } else if (shouldRestoreFocusedItem) {
+        focusedItemIndexProvider()
     } else {
-        focusedItemIndex
+        -1
     }
     val effectiveShouldRestoreFocusedItem = shouldRestoreFocusedItem || localShouldRestoreFocusedItem
     val actionType = when {
@@ -575,21 +580,20 @@ internal fun DiscoverGrid(
 
     // Infinite scroll: auto-load more when the user scrolls near the end.
     val shouldAutoLoad = canLoadMore && !isLoadingMore && items.isNotEmpty()
-    LaunchedEffect(gridState.firstVisibleItemIndex, items.size, shouldAutoLoad) {
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(gridState, items.size, shouldAutoLoad) {
         if (!shouldAutoLoad) return@LaunchedEffect
-        val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
-        if (lastVisible >= items.size - 6) {
-            onLoadMore()
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+        }.collect { lastVisible ->
+            if (lastVisible != null && lastVisible >= items.size - 6) {
+                currentOnLoadMore()
+            }
         }
     }
 
-    // Per-item FocusRequesters for focusRestorer on the grid.
-    // Pre-create the requester for the focused item so focusRestorer can use it
-    // even before the grid items are composed (first return from navigation).
+    // Shared by focus restoration and fast-scroll landing.
     val itemFocusRequesters = remember { mutableMapOf<Int, FocusRequester>() }
-    val focusedItemRequester = remember(focusedItemIndex) {
-        itemFocusRequesters.getOrPut(focusedItemIndex) { FocusRequester() }
-    }
 
     // Column the user was navigating in at the moment fast-scroll engaged.
     // Captured on drag-start (see onFastScrollingChanged below) because the
@@ -604,7 +608,7 @@ internal fun DiscoverGrid(
             minSize = if (globalLandscape) posterCardStyle.height else adaptiveStyle.width
         ),
         modifier = Modifier.fillMaxSize()
-            .focusRestorer { focusedItemRequester }
+            .restoreGridFocus { itemFocusRequesters[focusedItemIndexProvider()] }
             .dpadVerticalFastScroll(
                 scrollableState = gridState,
                 onFastScrollingChanged = { active ->
@@ -613,9 +617,10 @@ internal fun DiscoverGrid(
                     // so clearing here would wipe the column right before
                     // landing reads it. Next drag-start will overwrite.
                     if (active) {
+                        val currentFocusedIndex = focusedItemIndexProvider()
                         fastScrollStartColumn = gridState.layoutInfo
                             .visibleItemsInfo
-                            .firstOrNull { it.index == focusedItemIndex }
+                            .firstOrNull { it.index == currentFocusedIndex }
                             ?.column
                     }
                 },
@@ -750,6 +755,9 @@ private fun DiscoverActionCard(
     }
     val cardDepthStyle = LocalCardDepthStyle.current
     val globalLandscape = com.nuvio.tv.ui.components.LocalLandscapePosterMode.current
+    val endKey = RtlKeyUtils.endDpadKey(
+        androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    )
 
     Column(
         modifier = modifier.then(if (globalLandscape) Modifier.fillMaxWidth() else Modifier.width(posterCardStyle.width))
@@ -765,7 +773,7 @@ private fun DiscoverActionCard(
                 .onPreviewKeyEvent { event ->
                     actionType != DiscoverGridAction.None &&
                         event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
-                        event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT
+                        event.nativeKeyEvent.keyCode == endKey
                 }
                 .onFocusChanged { state -> if (state.isFocused) onFocused() }
                 .then(

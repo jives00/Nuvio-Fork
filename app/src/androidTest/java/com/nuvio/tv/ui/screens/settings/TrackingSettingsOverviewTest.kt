@@ -188,7 +188,9 @@ class TrackingSettingsOverviewTest {
                     onContinueWatchingWindowClick = {},
                     onCommentsChanged = {},
                     onMoreLikeThisClick = {},
-                    onAnimeIdClick = {}
+                    onAnimeIdClick = {},
+                    onWatchedThresholdChange = {},
+                    onRewatchModeClick = {}
                 )
             }
         }
@@ -211,6 +213,7 @@ class TrackingSettingsOverviewTest {
                     state = TraktUiState(),
                     onStartConnection = {},
                     onRetryPolling = {},
+                    onSync = {},
                     onDisconnect = {},
                     onDismiss = {}
                 )
@@ -233,6 +236,7 @@ class TrackingSettingsOverviewTest {
                     ),
                     onStartConnection = {},
                     onRetryPolling = {},
+                    onSync = {},
                     onDisconnect = {},
                     onDismiss = {}
                 )
@@ -271,7 +275,9 @@ class TrackingSettingsOverviewTest {
                     onContinueWatchingWindowClick = {},
                     onCommentsChanged = {},
                     onMoreLikeThisClick = {},
-                    onAnimeIdClick = {}
+                    onAnimeIdClick = {},
+                    onWatchedThresholdChange = {},
+                    onRewatchModeClick = {}
                 )
             }
         }
