@@ -61,6 +61,7 @@ import com.nuvio.tv.ui.util.dpadVerticalFastScroll
 import com.nuvio.tv.ui.util.localizedContentType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +96,7 @@ import com.nuvio.tv.ui.screens.home.ClassicHomeContent
 import com.nuvio.tv.ui.screens.home.toClassicFocusArtwork
 import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
 import com.nuvio.tv.ui.screens.home.GridHomeContent
+import com.nuvio.tv.core.player.LocalBackgroundTrailerController
 import com.nuvio.tv.ui.screens.home.HeroBackdropState
 import com.nuvio.tv.ui.screens.home.HomeScreenFocusState
 import com.nuvio.tv.ui.screens.home.key
@@ -102,7 +104,10 @@ import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.ui.screens.home.ModernHomeContent
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val FOLDER_LOADING_INDICATOR_DELAY_MS = 500L
 
 @OptIn(ExperimentalTvMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -118,9 +123,7 @@ fun FolderDetailScreen(
     val folder = uiState.folder
 
     if (uiState.isLoading) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            LoadingIndicator()
-        }
+        FolderLoadingIndicator()
         return
     }
 
@@ -129,6 +132,21 @@ fun FolderDetailScreen(
             Text(stringResource(R.string.folder_detail_not_found), color = NuvioTheme.colors.TextSecondary)
         }
         return
+    }
+
+    val homeState = uiState.followLayoutHomeState
+    val isContentReady = uiState.viewMode != FolderViewMode.FOLLOW_LAYOUT ||
+        (homeState != null && !(homeState.isLoading && homeState.catalogRows.isEmpty()))
+    if (isContentReady) {
+        val backgroundColor = NuvioTheme.colors.Background
+        val backgroundTrailerController = LocalBackgroundTrailerController.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    if (backgroundTrailerController?.activeRequest == null) drawRect(backgroundColor)
+                }
+        )
     }
 
     val isItemWatched: (MetaPreview) -> Boolean = remember(uiState.movieWatchedStatus) {
@@ -143,20 +161,35 @@ fun FolderDetailScreen(
     val trailerPreviewUrls by viewModel.trailerPreviewUrls.collectAsStateWithLifecycle()
     val trailerPreviewAudioUrls by viewModel.trailerPreviewAudioUrls.collectAsStateWithLifecycle()
     val scrollToTopTrigger by viewModel.scrollToTopTrigger.collectAsStateWithLifecycle()
+    val onNavigateToDetailWithTrailer = remember(onNavigateToDetail, viewModel) {
+        { itemId: String, itemType: String, addonBaseUrl: String ->
+            viewModel.beginTrailerHandoff(itemId)
+            onNavigateToDetail(itemId, itemType, addonBaseUrl)
+        }
+    }
 
     if (uiState.viewMode == FolderViewMode.FOLLOW_LAYOUT) {
         FollowLayoutContent(
             uiState = uiState,
             focusState = followLayoutFocusState,
+            tabFocusState = tabFocusStates[uiState.selectedTabIndex] ?: FolderDetailGridFocusState(),
             enrichingItemId = enrichingItemId,
             enrichedPreviews = enrichedPreviews,
             failedEnrichmentIds = failedEnrichmentIds,
-            onNavigateToDetail = onNavigateToDetail,
+            onNavigateToDetail = onNavigateToDetailWithTrailer,
             onLoadMoreCatalog = viewModel::loadMoreForCatalog,
             onSelectTab = viewModel::selectTab,
             onLoadMoreForSelectedTab = { viewModel.loadMoreItems(viewModel.uiState.value.selectedTabIndex) },
             onSaveFocusState = { vi, vo, rk, ikm, m, ma, ri, ii ->
                 viewModel.saveFollowLayoutFocusState(vi, vo, rk, ikm, m, ma, ri, ii)
+            },
+            onSaveTabFocusState = { verticalIndex, verticalOffset, focusedItemKey ->
+                viewModel.saveTabFocusState(
+                    tabIndex = uiState.selectedTabIndex,
+                    verticalScrollIndex = verticalIndex,
+                    verticalScrollOffset = verticalOffset,
+                    focusedItemKey = focusedItemKey
+                )
             },
             onItemFocus = viewModel::onItemFocused,
             onPreloadAdjacentItem = viewModel::preloadAdjacentItem,
@@ -226,6 +259,20 @@ fun FolderDetailScreen(
             onNavigateToDetail(id, type, addonBaseUrl)
         }
     )
+}
+
+@Composable
+private fun FolderLoadingIndicator() {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(FOLDER_LOADING_INDICATOR_DELAY_MS)
+        visible = true
+    }
+    if (visible) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            LoadingIndicator()
+        }
+    }
 }
 
 @Composable
@@ -388,9 +435,7 @@ private fun TabbedGridContent(
 
     when {
         currentTab.isLoading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                LoadingIndicator()
-            }
+            FolderLoadingIndicator()
         }
         currentTab.error != null -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -418,15 +463,32 @@ private fun TabbedGridContent(
                 initialFirstVisibleItemIndex = tabFocusState.verticalScrollIndex,
                 initialFirstVisibleItemScrollOffset = tabFocusState.verticalScrollOffset
             )
+            var lastHandledScrollTrigger by remember { mutableIntStateOf(gridScrollToTopTrigger) }
+            var lastHandledTabIndex by remember { mutableIntStateOf(uiState.selectedTabIndex) }
 
-            // Scroll grid to top when OK is pressed on a tab or tab changes
+            // Scroll grid to top only when OK is pressed on a tab or tab changes (not on initial restore)
             LaunchedEffect(gridScrollToTopTrigger, uiState.selectedTabIndex) {
-                if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
-                    gridState.scrollToItem(0, 0)
+                val triggerChanged = gridScrollToTopTrigger != lastHandledScrollTrigger
+                val tabChanged = uiState.selectedTabIndex != lastHandledTabIndex
+                lastHandledScrollTrigger = gridScrollToTopTrigger
+                lastHandledTabIndex = uiState.selectedTabIndex
+                if (!triggerChanged && !tabChanged) return@LaunchedEffect
+                if (triggerChanged) {
+                    if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+                        gridState.scrollToItem(0, 0)
+                    }
+                } else if (tabChanged) {
+                    val targetIndex = tabFocusState.verticalScrollIndex
+                    val targetOffset = tabFocusState.verticalScrollOffset
+                    if (gridState.firstVisibleItemIndex != targetIndex ||
+                        gridState.firstVisibleItemScrollOffset != targetOffset
+                    ) {
+                        gridState.scrollToItem(targetIndex, targetOffset)
+                    }
                 }
             }
 
-            DisposableEffect(Unit) {
+            DisposableEffect(uiState.selectedTabIndex) {
                 onDispose {
                     onSaveFocusState(
                         gridState.firstVisibleItemIndex,
@@ -452,10 +514,13 @@ private fun TabbedGridContent(
             LaunchedEffect(items, tabFocusState.hasSavedFocus, tabFocusState.focusedItemKey) {
                 val targetKey = tabFocusState.focusedItemKey ?: return@LaunchedEffect
                 if (!tabFocusState.hasSavedFocus) return@LaunchedEffect
-                val requester = itemFocusRequesters[targetKey] ?: return@LaunchedEffect
-                repeat(2) { withFrameNanos { } }
-                if (runCatching { requester.requestFocus() }.isSuccess) {
-                    lastFocusedItemKey = targetKey
+                repeat(8) {
+                    val requester = itemFocusRequesters[targetKey]
+                    if (requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)) {
+                        lastFocusedItemKey = targetKey
+                        return@LaunchedEffect
+                    }
+                    withFrameNanos { }
                 }
             }
 
@@ -891,6 +956,7 @@ private fun RowsContent(
 private fun FollowLayoutContent(
     uiState: FolderDetailUiState,
     focusState: HomeScreenFocusState,
+    tabFocusState: FolderDetailGridFocusState = FolderDetailGridFocusState(),
     enrichingItemId: State<String?>,
     enrichedPreviews: State<Map<String, MetaPreview>>,
     failedEnrichmentIds: State<Set<String>>,
@@ -899,6 +965,7 @@ private fun FollowLayoutContent(
     onSelectTab: (Int) -> Unit = {},
     onLoadMoreForSelectedTab: () -> Unit = {},
     onSaveFocusState: (Int, Int, String?, Map<String, String>, Map<String, Int>, Map<String, String>, Int, Int) -> Unit,
+    onSaveTabFocusState: (Int, Int, String?) -> Unit = { _, _, _ -> },
     onItemFocus: (MetaPreview) -> Unit = {},
     onPreloadAdjacentItem: (MetaPreview) -> Unit = {},
     onCatalogItemLongPress: (MetaPreview, String) -> Unit = { _, _ -> },
@@ -911,9 +978,7 @@ private fun FollowLayoutContent(
     val homeState = uiState.followLayoutHomeState
 
     if (homeState == null || (homeState.isLoading && homeState.catalogRows.isEmpty())) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            LoadingIndicator()
-        }
+        FolderLoadingIndicator()
         return
     }
 
@@ -990,12 +1055,12 @@ private fun FollowLayoutContent(
                 TabbedGridContent(
                     uiState = uiState,
                     folder = uiState.folder ?: return,
-                    tabFocusState = FolderDetailGridFocusState(),
+                    tabFocusState = tabFocusState,
                     onSelectTab = onSelectTab,
                     onNavigateToDetail = onNavigateToDetail,
                     isItemWatched = isItemWatched,
                     onLoadMore = onLoadMoreForSelectedTab,
-                    onSaveFocusState = { _, _, _ -> },
+                    onSaveFocusState = onSaveTabFocusState,
                     onItemLongPress = onCatalogItemLongPress
                 )
             }

@@ -5,6 +5,7 @@
 
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.ui.util.isRtlLayout
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.annotation.RawRes
 import androidx.compose.animation.AnimatedContent
@@ -127,7 +128,7 @@ fun PostPlayRecommendationOverlay(
     val nextRecommendationFocusRequester = remember { FocusRequester() }
     val context = LocalContext.current
     val imageLoader = context.imageLoader
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val playPainter = rememberPostPlayRecommendationIcon(R.raw.ic_player_play)
     val detailsPainter = rememberVectorPainter(Icons.Default.Info)
     val trailerPainter = rememberPostPlayRecommendationIcon(R.raw.trailer_play_button)
@@ -320,7 +321,7 @@ fun PostPlayRecommendationOverlay(
                     val showTrailerButton = shouldShowPostPlayTrailerAction(
                         recommendation = recommendation,
                         isTrailerPlaying = state.isTrailerPlaying,
-                        inAppTrailerPlaybackEnabled = AppFeaturePolicy.inAppTrailerPlaybackEnabled
+                        inAppTrailerPlaybackEnabled = AppFeaturePolicy.youTubeTrailerPlaybackEnabled
                     )
                     val showNavigationButtons = state.recommendationCount > 1
                     val actionButtonCount = if (showTrailerButton) 2 else 1
@@ -531,11 +532,14 @@ private fun PostPlayRecommendationSummary(
             var logoLoadFailed by remember(displayedRecommendation.logo) { mutableStateOf(false) }
             val showLogo = !displayedRecommendation.logo.isNullOrBlank() && !logoLoadFailed
             if (showLogo) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
+                val logoRequest = remember(context, displayedRecommendation.logo) {
+                    ImageRequest.Builder(context)
                         .data(displayedRecommendation.logo)
                         .crossfade(true)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = logoRequest,
                     contentDescription = displayedRecommendation.title,
                     onError = { logoLoadFailed = true },
                     contentScale = ContentScale.Fit,

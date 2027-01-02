@@ -83,6 +83,10 @@ internal fun LayoutHomeLayoutSection(
                 onEvent(LayoutSettingsEvent.SetModernHeroFullScreenBackdropEnabled(!uiState.modernHeroFullScreenBackdropEnabled))
             }
         )
+        BackgroundModeRow(
+            mode = uiState.homeBackgroundMode,
+            onModeSelected = { onEvent(LayoutSettingsEvent.SetHomeBackgroundMode(it)) }
+        )
     }
 
     if (uiState.selectedLayout == HomeLayout.CLASSIC) {
@@ -145,6 +149,14 @@ internal fun LayoutHomeContentSection(
     uiState: LayoutSettingsUiState,
     onEvent: (LayoutSettingsEvent) -> Unit
 ) {
+    if (uiState.selectedLayout == HomeLayout.MODERN) {
+        SettingsToggleRow(
+            title = stringResource(R.string.layout_poster_labels),
+            subtitle = stringResource(R.string.layout_modern_poster_labels_sub),
+            checked = uiState.modernPosterLabelsEnabled,
+            onToggle = { onEvent(LayoutSettingsEvent.SetModernPosterLabelsEnabled(!uiState.modernPosterLabelsEnabled)) }
+        )
+    }
     if (uiState.selectedLayout != HomeLayout.MODERN) {
         SettingsToggleRow(
             title = stringResource(R.string.layout_poster_labels),
@@ -190,8 +202,12 @@ internal fun LayoutHomeContentSection(
             onEvent(LayoutSettingsEvent.SetHomeImdbRatingsVisibility(visibility))
         }
     )
-    // Classic and Grid only show descriptions in the hero carousel.
-    if (uiState.selectedLayout == HomeLayout.MODERN || uiState.heroSectionEnabled) {
+    // Grid only shows descriptions in the hero carousel, Classic also in expanded cards.
+    if (
+        uiState.selectedLayout == HomeLayout.MODERN ||
+        uiState.heroSectionEnabled ||
+        (uiState.selectedLayout == HomeLayout.CLASSIC && uiState.focusedPosterBackdropExpandEnabled)
+    ) {
         SettingsToggleRow(
             title = stringResource(R.string.layout_hero_description_auto_scroll),
             subtitle = stringResource(R.string.layout_hero_description_auto_scroll_sub),
@@ -216,11 +232,9 @@ internal fun LayoutSidebarSection(
     )
     if (uiState.modernSidebarEnabled) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            SettingsToggleRow(
-                title = stringResource(R.string.layout_modern_sidebar_blur),
-                subtitle = stringResource(R.string.layout_modern_sidebar_blur_sub),
-                checked = uiState.modernSidebarBlurEnabled,
-                onToggle = { onEvent(LayoutSettingsEvent.SetModernSidebarBlurEnabled(!uiState.modernSidebarBlurEnabled)) }
+            SidebarGlassRow(
+                glass = uiState.modernSidebarGlass,
+                onGlassSelected = { onEvent(LayoutSettingsEvent.SetModernSidebarGlass(it)) }
             )
         }
         SettingsToggleRow(
@@ -241,6 +255,12 @@ internal fun LayoutSidebarSection(
         selectedLocation = uiState.discoverLocation,
         rememberedLocation = uiState.lastNonOffDiscoverLocation,
         onLocationSelected = { location -> onEvent(LayoutSettingsEvent.SetDiscoverLocation(location)) }
+    )
+    SettingsToggleRow(
+        title = stringResource(R.string.layout_hide_calendar),
+        subtitle = stringResource(R.string.layout_hide_calendar_sub),
+        checked = uiState.hideCalendar,
+        onToggle = { onEvent(LayoutSettingsEvent.SetHideCalendar(!uiState.hideCalendar)) }
     )
 }
 
